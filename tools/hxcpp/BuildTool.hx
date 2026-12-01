@@ -118,6 +118,9 @@ class BuildTool
         inIncludePath:Array<String>, inDirtyList:Array<String> )
    {
       mDefines = inDefines;
+      // Read once the arguments and Options.txt are in, not only from the
+      //  environment
+      exitOnThreadError = exitOnThreadError || inDefines.exists("HXCPP_EXIT_ON_ERROR");
       mFileGroups = new FileGroups();
       mCompiler = null;
       mStripper = null;
@@ -308,7 +311,7 @@ class BuildTool
       if (cached)
       {
          var cacheSize = mDefines.exists("HXCPP_CACHE_MB") ? Std.parseInt( mDefines.get("HXCPP_CACHE_MB") ) : 1000;
-         if (cacheSize!=null && cacheSize>0)
+         if (cacheSize!=null && cacheSize>0 && CompileCache.dueForTrim())
             CompileCache.clear(0,cacheSize,false,null);
       }
 
@@ -688,7 +691,7 @@ class BuildTool
          } : null;
 
          Profile.push("compile");
-         var progress = new Progress(to_be_compiled.length);
+         var progress = new Progress(to_be_compiled.length, mDefines.exists("HXCPP_PROGRESS_PERCENT"));
          if (threadPool==null)
          {
             for(file in to_be_compiled)
@@ -789,6 +792,14 @@ class BuildTool
 
             if (output!="")
             {
+               // The link is recorded as done, so a step after it that fails
+               //  would leave the output looking up to date: forget the link
+               var unfinished = linker.mLastHashFile;
+               Tools.addOnExitHook(function(code:Int) {
+                  if (code!=0 && unfinished!=null)
+                     try { FileSystem.deleteFile(unfinished); } catch(e:Dynamic) { }
+               });
+
                if (target.mToolID=="exe" || target.mToolID=="dll")
                   Pgo.linked(output);
 
@@ -824,6 +835,7 @@ class BuildTool
                      mManifester.add(output, manifest,target.mToolID=="exe");
                   }
                }
+               unfinished = null;
             }
 
 
@@ -1205,8 +1217,10 @@ class BuildTool
                case "nvcc" :
                   setupNvcc();
                   group.mNvcc = true;
+                  // Set, not compared: the group kept the haxe tags, so it was
+                  //  given the host compiler's flags (libhxcpp #472)
                   if (group.mTags=="haxe,static")
-                     group.mTags=="nvcc";
+                     group.mTags="nvcc";
                case "objprefix" :
                   group.mObjPrefix = substitute(el.att.value);
                case "compilervalue" :
@@ -1867,7 +1881,7 @@ class BuildTool
             var allDefines = new Map<String,Bool>();
             for(file in FileSystem.readDirectory(dir))
                if (file.endsWith(".hx"))
-                  for(line in sys.io.File.getContent(file).split("\n"))
+                  for(line in sys.io.File.getContent('$dir/$file').split("\n"))
                      if (defineMatch.match(line))
                         allDefines.set(defineMatch.matched(1),true);
             for(key in allDefines.keys())

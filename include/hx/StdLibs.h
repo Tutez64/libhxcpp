@@ -265,6 +265,24 @@ HXCPP_EXTERN_CLASS_ATTRIBUTES Float         __object_hash_get_float(Dynamic inHa
 HXCPP_EXTERN_CLASS_ATTRIBUTES cpp::Int64    __object_hash_get_int64(Dynamic inHash,Dynamic inKey);
 inline bool  __object_hash_get_bool(Dynamic inHash,Dynamic inKey) { return __object_hash_get_int(inHash,inKey); }
 
+// --- Bool values a cppia script puts in a map ---------------------------------------
+//
+// The Haxe standard library gives scripts a setBool on IntMap, StringMap and ObjectMap
+// that calls the Int setter with a bool, so the value was stored as an Int and read back
+// as 1 wherever it was not read as a Bool. A bool given to the Int setter is stored as
+// compiled code stores it, as a Bool. The overloads take a bool and nothing that
+// converts to one, so every other caller still reaches the Int setter.
+namespace hx { template<typename T> struct MapBoolValue { }; template<> struct MapBoolValue<bool> { typedef void Type; }; }
+#ifdef HXCPP_GC_GENERATIONAL
+   #define HX_MAP_THIS_PASS owner, ioHash
+#else
+   #define HX_MAP_THIS_PASS ioHash
+#endif
+template<typename T> inline typename ::hx::MapBoolValue<T>::Type __int_hash_set_int(HX_MAP_THIS_ARG,int inKey,T inValue) { __int_hash_set(HX_MAP_THIS_PASS,inKey,Dynamic(inValue)); }
+template<typename T> inline typename ::hx::MapBoolValue<T>::Type __string_hash_set_int(HX_MAP_THIS_ARG,String inKey,T inValue) { __string_hash_set(HX_MAP_THIS_PASS,inKey,Dynamic(inValue)); }
+template<typename T> inline typename ::hx::MapBoolValue<T>::Type __object_hash_set_int(HX_MAP_THIS_ARG,Dynamic inKey,T inValue) { __object_hash_set(HX_MAP_THIS_PASS,inKey,Dynamic(inValue)); }
+#undef HX_MAP_THIS_PASS
+
 // --- Date --------------------------------------------------------------------------
 
 // returns Epoch UTC timestamp (in seconds); assumes that input date parts are considered to be in local timezone date/time representation
@@ -409,7 +427,7 @@ inline int _hx_atomic_or(volatile int *a, int b) {
 #endif
 }
 
-inline int _hx_atomic_xor(int *a, int b) {
+inline int _hx_atomic_xor(volatile int *a, int b) {
 #if defined(HX_GCC_ATOMICS)
   return __atomic_fetch_xor(a, b, __ATOMIC_SEQ_CST);
 #elif defined(HX_MSVC_ATOMICS)
@@ -554,6 +572,9 @@ inline Dynamic __hxcpp_atomic_object_create(Dynamic value) {
 }
 
 inline Dynamic __hxcpp_atomic_object_store(Dynamic dynObj, Dynamic val) {
+  // A thread spinning on one must still reach a safe point (libhxcpp #455)
+  if (hx::gPauseForCollect)
+    __hxcpp_gc_safe_point();
   AtomicObject *obj = dynamic_cast<AtomicObject *>(dynObj.mPtr);
   if (!obj)
     throw HX_INVALID_OBJECT;
@@ -561,6 +582,9 @@ inline Dynamic __hxcpp_atomic_object_store(Dynamic dynObj, Dynamic val) {
 }
 
 inline Dynamic __hxcpp_atomic_object_load(Dynamic dynObj) {
+  // A thread spinning on one must still reach a safe point (libhxcpp #455)
+  if (hx::gPauseForCollect)
+    __hxcpp_gc_safe_point();
   AtomicObject *obj = dynamic_cast<AtomicObject *>(dynObj.mPtr);
   if (!obj)
     throw HX_INVALID_OBJECT;
@@ -568,6 +592,9 @@ inline Dynamic __hxcpp_atomic_object_load(Dynamic dynObj) {
 }
 
 inline Dynamic __hxcpp_atomic_object_exchange(Dynamic dynObj, Dynamic newVal) {
+  // A thread spinning on one must still reach a safe point (libhxcpp #455)
+  if (hx::gPauseForCollect)
+    __hxcpp_gc_safe_point();
   AtomicObject *obj = dynamic_cast<AtomicObject *>(dynObj.mPtr);
   if (!obj)
     throw HX_INVALID_OBJECT;
@@ -575,6 +602,9 @@ inline Dynamic __hxcpp_atomic_object_exchange(Dynamic dynObj, Dynamic newVal) {
 }
 
 inline Dynamic __hxcpp_atomic_object_compare_exchange(Dynamic dynObj, Dynamic expected, Dynamic replacement) {
+  // A thread spinning on one must still reach a safe point (libhxcpp #455)
+  if (hx::gPauseForCollect)
+    __hxcpp_gc_safe_point();
   AtomicObject *obj = dynamic_cast<AtomicObject *>(dynObj.mPtr);
   if (!obj)
     throw HX_INVALID_OBJECT;

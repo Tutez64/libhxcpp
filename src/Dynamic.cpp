@@ -212,7 +212,7 @@ public:
 class PointerData : public hx::Object
 {
 public:
-   inline void *operator new( size_t inSize, hx::NewObjectType inAlloc=NewObjAlloc,const char *inName="cpp.Pointer")
+   inline void *operator new( size_t inSize, hx::NewObjectType inAlloc=NewObjContainer,const char *inName="cpp.Pointer")
       { return hx::Object::operator new(inSize,inAlloc,inName); }
 
    PointerData(void *inValue) : mValue(inValue) {};
@@ -238,6 +238,13 @@ public:
       return mValue < r ? -1 : mValue==r ? 0 : 1;
    }
 
+   // A boxed pointer into the GC heap keeps what it points into, as a
+   //  cpp.Pointer field does: a script's haxe.atomic.AtomicInt is one
+   void __Mark(hx::MarkContext *__inCtx) HXCPP_OVERRIDE
+   {
+      if (mValue)
+         hx::MarkConservativePointer(mValue,__inCtx);
+   }
 
    void *mValue;
 };
@@ -629,9 +636,11 @@ static bool IsFloat(hx::Object *inPtr)
 {
    return inPtr && (TCanCast<IntData>(inPtr) || TCanCast<DoubleData>(inPtr) || TCanCast<Int64Data>(inPtr) );
 }
+// haxe.Int64.isInt64 asks this from Haxe 4.3 (Int64Handler's dhoIs before).
+//  Every Int64 boxes as one, small values included, so a boxed Int is not one
 static bool IsInt64(hx::Object *inPtr)
 {
-   return inPtr && (TCanCast<Int64Data>(inPtr) || TCanCast<IntData>(inPtr));
+   return TCanCast<Int64Data>(inPtr);
 }
 
 static bool IsPointer(hx::Object *inPtr)

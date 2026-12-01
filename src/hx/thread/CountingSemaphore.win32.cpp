@@ -39,15 +39,14 @@ void hx::thread::CountingSemaphore_obj::acquire()
 	if (NO_ERROR == WaitForSingleObject(impl->semaphore, 0))
 		return;
 
-	hx::EnterGCFreeZone();
+	// Keeps a zone the caller is in, as Mutex does
+	hx::AutoGCFreeZone zone;
 
 	if (NO_ERROR != WaitForSingleObject(impl->semaphore, INFINITE))
 	{
-		hx::ExitGCFreeZone();
+		zone.close();
 		hx::Throw(HX_CSTRING("Failed to wait for semaphore"));
 	}
-
-	hx::ExitGCFreeZone();
 }
 
 void hx::thread::CountingSemaphore_obj::release()
@@ -60,14 +59,10 @@ void hx::thread::CountingSemaphore_obj::release()
 
 bool hx::thread::CountingSemaphore_obj::tryAcquire(Null<double> timeout)
 {
-	// A negative timeout waits with no limit, as __hxcpp_lock_wait does: Haxe 5's
-	// Lock.wait() passes -1 when it is given no timeout. NaN still returns at once.
-	if (timeout.Default(0) < 0)
-	{
-		acquire();
-		return true;
-	}
-
+	// A timeout that is not positive, null and NaN among them, tries once and
+	// returns. A negative one has run out already, as tryAcquire(deadline - now)
+	// has once the deadline passes, and -1 is no exception: waiting with no
+	// limit is acquire()'s job (libhxcpp #461)
 	if (hx::gPauseForCollect)
 		__hxcpp_gc_safe_point();
 	// Zero-timeout poll cannot block - no free zone needed.  Also try a
@@ -85,18 +80,16 @@ bool hx::thread::CountingSemaphore_obj::tryAcquire(Null<double> timeout)
 		return hx::Throw(HX_CSTRING("Failed to wait for semaphore"));
 	}
 
-	hx::EnterGCFreeZone();
+	hx::AutoGCFreeZone zone;
 
 	switch (WaitForSingleObject(impl->semaphore, waitMs))
 	{
 	case NO_ERROR:
-		hx::ExitGCFreeZone();
 		return true;
 	case WAIT_TIMEOUT:
-		hx::ExitGCFreeZone();
 		return false;
 	default:
-		hx::ExitGCFreeZone();
+		zone.close();
 		return hx::Throw(HX_CSTRING("Failed to wait for semaphore"));
 	}
 }

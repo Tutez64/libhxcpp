@@ -93,10 +93,42 @@ CppiaExpr *ArrayBuiltinBase::link(CppiaModule &inData)
 template<typename ELEM>
 inline JitType elem4JitType() { return ExprTypeOf<ELEM>::value==etFloat ? jtFloat32 : jtAny; }
 
-static ArrayBase * SLJIT_CALL array_expand_size(ArrayBase *inArray, int inSize)
+static ArrayBase * SLJIT_FUNC array_expand_size(ArrayBase *inArray, int inSize)
 {
+   TRY_NATIVE
    inArray->Realloc(inSize+1);
    return inArray;
+   CATCH_NATIVE
+   return 0;
+}
+
+// blit, __SetSizeExact and resize throw for a range or size the array cannot
+//  take, and the exception becomes the script's pending one, which the code
+//  after the call checks. They are ArrayBase's whatever the element type, so
+//  each is one function here: a copy for every element type and builtin, each
+//  with its own exception handling, would take more sections than MSVC's
+//  object file format allows.
+static void SLJIT_FUNC array_set_size_exact(ArrayBase *inArray, int inSize)
+{
+   TRY_NATIVE
+   inArray->__SetSizeExact(inSize);
+   CATCH_NATIVE
+}
+
+static void SLJIT_FUNC array_resize(ArrayBase *inArray, int inSize)
+{
+   TRY_NATIVE
+   inArray->resize(inSize);
+   CATCH_NATIVE
+}
+
+static void SLJIT_FUNC array_blit(JitMultiArg *inArgs)
+{
+   // this, inDestElement, inSourceArray, inSourceElement, inElementCount
+   TRY_NATIVE
+   ArrayBase *dest = (ArrayBase *)inArgs[0].obj;
+   dest->Blit( inArgs[1].ival, (ArrayBase *)inArgs[2].obj, inArgs[3].ival, inArgs[4].ival );
+   CATCH_NATIVE
 }
 
 #endif
@@ -124,8 +156,14 @@ struct ArraySetter : public ArrayBuiltinBase
       CPPIA_CHECK(thisVal);
       int i = args[0]->runInt(ctx);
       BCR_CHECK;
+      // On a copy, and the element found after: the right-hand side can grow
+      //  the array or move its items, which left a reference taken before
+      //  pointing at the old buffer
+      ELEM value = thisVal->__get(i);
+      FUNC::run(value, ctx, args[1]);
+      BCR_CHECK;
       ELEM &elem = thisVal->Item(i);
-      FUNC::run(elem, ctx, args[1]);
+      elem = value;
       #ifdef HXCPP_GC_GENERATIONAL
       if (hx::ContainsPointers<ELEM>())
          HX_OBJ_WB_CTX(thisVal,hx::PointerOf(elem),ctx);
@@ -139,8 +177,14 @@ struct ArraySetter : public ArrayBuiltinBase
       CPPIA_CHECK(thisVal);
       int i = args[0]->runInt(ctx);
       BCR_CHECK;
+      // On a copy, and the element found after: the right-hand side can grow
+      //  the array or move its items, which left a reference taken before
+      //  pointing at the old buffer
+      ELEM value = thisVal->__get(i);
+      FUNC::run(value, ctx, args[1]);
+      BCR_CHECK;
       ELEM &elem = thisVal->Item(i);
-      FUNC::run(elem, ctx, args[1]);
+      elem = value;
       #ifdef HXCPP_GC_GENERATIONAL
       if (hx::ContainsPointers<ELEM>())
          HX_OBJ_WB_CTX(thisVal,hx::PointerOf(elem),ctx);
@@ -154,8 +198,14 @@ struct ArraySetter : public ArrayBuiltinBase
       CPPIA_CHECK(thisVal);
       int i = args[0]->runInt(ctx);
       BCR_CHECK;
+      // On a copy, and the element found after: the right-hand side can grow
+      //  the array or move its items, which left a reference taken before
+      //  pointing at the old buffer
+      ELEM value = thisVal->__get(i);
+      FUNC::run(value, ctx, args[1]);
+      BCR_CHECK;
       ELEM &elem = thisVal->Item(i);
-      FUNC::run(elem, ctx, args[1]);
+      elem = value;
       #ifdef HXCPP_GC_GENERATIONAL
       if (hx::ContainsPointers<ELEM>())
          HX_OBJ_WB_CTX(thisVal,hx::PointerOf(elem),ctx);
@@ -169,8 +219,14 @@ struct ArraySetter : public ArrayBuiltinBase
       CPPIA_CHECK(thisVal);
       int i = args[0]->runInt(ctx);
       BCR_CHECK;
+      // On a copy, and the element found after: the right-hand side can grow
+      //  the array or move its items, which left a reference taken before
+      //  pointing at the old buffer
+      ELEM value = thisVal->__get(i);
+      FUNC::run(value, ctx, args[1]);
+      BCR_CHECK;
       ELEM &elem = thisVal->Item(i);
-      FUNC::run(elem, ctx, args[1]);
+      elem = value;
       #ifdef HXCPP_GC_GENERATIONAL
       if (hx::ContainsPointers<ELEM>())
          HX_OBJ_WB_CTX(thisVal,hx::PointerOf(elem),ctx);
@@ -180,8 +236,9 @@ struct ArraySetter : public ArrayBuiltinBase
 
    #ifdef CPPIA_JIT
 
-   static void * SLJIT_CALL nativeRunInt(JitMultiArg *args)
+   static void * SLJIT_FUNC nativeRunInt(JitMultiArg *args)
    {
+   TRY_NATIVE
       Array_obj<ELEM> *thisVal = reinterpret_cast<Array_obj<ELEM> *>(JitArg(args,0).obj);
       ELEM &elem = thisVal->Item( JitArg(args,1).ival );
       JitMultiArg arg2 = JitArg(args,2);
@@ -191,10 +248,13 @@ struct ArraySetter : public ArrayBuiltinBase
          HX_OBJ_WB_GET(thisVal,hx::PointerOf(elem));
       #endif
       return &elem;
-   }
+   CATCH_NATIVE
+   return 0;
+}
 
-   static void * SLJIT_CALL nativeRunFloat(JitMultiArg *args)
+   static void * SLJIT_FUNC nativeRunFloat(JitMultiArg *args)
    {
+   TRY_NATIVE
       Array_obj<ELEM> *thisVal = reinterpret_cast<Array_obj<ELEM> *>(JitArg(args,0).obj);
       ELEM &elem = thisVal->Item( JitArg(args,1).ival );
       JitMultiArg arg2 = JitArg(args,2);
@@ -204,10 +264,13 @@ struct ArraySetter : public ArrayBuiltinBase
          HX_OBJ_WB_GET(thisVal,hx::PointerOf(elem));
       #endif
       return &elem;
-   }
+   CATCH_NATIVE
+   return 0;
+}
 
-   static void * SLJIT_CALL nativeRunObject(JitMultiArg *args)
+   static void * SLJIT_FUNC nativeRunObject(JitMultiArg *args)
    {
+   TRY_NATIVE
       Array_obj<ELEM> *thisVal = reinterpret_cast<Array_obj<ELEM> *>(JitArg(args,0).obj);
       ELEM &elem = thisVal->Item( JitArg(args,1).ival );
       Dynamic obj(JitArg(args,2).obj);
@@ -217,10 +280,13 @@ struct ArraySetter : public ArrayBuiltinBase
          HX_OBJ_WB_GET(thisVal,hx::PointerOf(elem));
       #endif
       return &elem;
-   }
+   CATCH_NATIVE
+   return 0;
+}
 
-   static void * SLJIT_CALL nativeRunString(JitMultiArg *args)
+   static void * SLJIT_FUNC nativeRunString(JitMultiArg *args)
    {
+   TRY_NATIVE
       Array_obj<ELEM> *thisVal = reinterpret_cast<Array_obj<ELEM> *>(JitArg(args,0).obj);
       ELEM &elem = thisVal->Item( JitArg(args,1).ival );
       JitMultiArg arg2 = JitArg(args,2);
@@ -230,7 +296,9 @@ struct ArraySetter : public ArrayBuiltinBase
          HX_OBJ_WB_GET(thisVal,hx::PointerOf(elem));
       #endif
       return &elem;
-   }
+   CATCH_NATIVE
+   return 0;
+}
 
 
    void genCode(CppiaCompiler *compiler, const JitVal &inDest, ExprType destType) HXCPP_OVERRIDE
@@ -240,8 +308,14 @@ struct ArraySetter : public ArrayBuiltinBase
       switch((int)FUNC::op)
       {
          case aoMult:
-         case aoDiv:
          case aoSub:
+            // Int elements stay in Int arithmetic, which wraps as compiled
+            // code does: through a Float, a result past the Int range
+            // converted to -2147483648
+            rightHandType = elemType == etInt ? etInt : etFloat;
+            break;
+
+         case aoDiv:
          case aoMod:
             rightHandType = etFloat;
             break;
@@ -253,6 +327,9 @@ struct ArraySetter : public ArrayBuiltinBase
          case aoShr:
          case aoUShr:
             rightHandType = etInt;
+            // Fell through to the element's type, so on an Array<Null<Int>>
+            //  these did nothing under the JIT
+            break;
 
          default:
             rightHandType = elemType;
@@ -293,6 +370,7 @@ struct ArraySetter : public ArrayBuiltinBase
                                             sJitTemp0.star(jtInt, ArrayBase::allocOffset()) );
          // Make some room
          compiler->callNative( (void *)array_expand_size,  sJitTemp0.as(jtPointer), sJitTemp1.as(jtInt) );
+         compiler->checkException();
          // sJitTemp0 is still this, restore length...
          compiler->move( sJitTemp1,index);
 
@@ -375,15 +453,19 @@ struct ArraySetter : public ArrayBuiltinBase
          {
             case etInt:
                compiler->callNative( (void *)nativeRunInt, margs );
+               compiler->checkException();
                break;
             case etFloat:
                compiler->callNative( (void *)nativeRunFloat, margs );
+               compiler->checkException();
                break;
             case etString:
                compiler->callNative( (void *)nativeRunString, margs );
+               compiler->checkException();
                break;
             case etObject:
                compiler->callNative( (void *)nativeRunObject, margs );
+               compiler->checkException();
                break;
             default:
                throw "Bad array set type";
@@ -411,7 +493,7 @@ struct ArraySetter : public ArrayBuiltinBase
 };
 
 #ifdef CPPIA_JIT
-static hx::Object *SLJIT_CALL objGetIndex(hx::Object *inArray, int inIndex)
+static hx::Object *SLJIT_FUNC objGetIndex(hx::Object *inArray, int inIndex)
 {
    return Dynamic(inArray->__GetItem(inIndex)).mPtr;
 }
@@ -658,7 +740,8 @@ struct ArrayBuiltin : public ArrayBuiltinBase
          return result;
       }
 
-      if (FUNC==afPush)
+      // indexOf and lastIndexOf used as a Float returned 0 without running
+      if (FUNC==afPush || FUNC==afIndexOf || FUNC==afLastIndexOf)
          return runInt(ctx);
       return 0.0;
    }
@@ -945,8 +1028,13 @@ struct ArrayBuiltin : public ArrayBuiltinBase
          runInt(ctx);
 
       if (FUNC==afConcat || FUNC==afCopy || FUNC==afReverse || FUNC==afSplice || FUNC==afSlice ||
-           FUNC==afMap || FUNC==afFilter)
+           FUNC==afMap || FUNC==afFilter || FUNC==afIterator || FUNC==afKeyValueIterator)
          runObject(ctx);
+
+      // Statements too: they run the receiver and each element's toString,
+      //  which were skipped, as the JIT and the other targets do not
+      if (FUNC==afJoin || FUNC==afToString)
+         runString(ctx);
 
       if (FUNC==afReverse)
       {
@@ -1112,36 +1200,42 @@ struct ArrayBuiltin : public ArrayBuiltinBase
    }
 
    #ifdef CPPIA_JIT
-   static ArrayBase * SLJIT_CALL array_expand(ArrayBase *inArray)
+   static ArrayBase * SLJIT_FUNC array_expand(ArrayBase *inArray)
    {
+      TRY_NATIVE
       inArray->Realloc( inArray->length + 1 );
       return inArray;
+      CATCH_NATIVE
+      return 0;
    }
-   static void SLJIT_CALL runSort( Array_obj<ELEM> *inArray, hx::Object *inFunc)
+   static void SLJIT_FUNC runSort( Array_obj<ELEM> *inArray, hx::Object *inFunc)
    {
       TRY_NATIVE
       inArray->sort( Dynamic(inFunc) );
       CATCH_NATIVE
    }
-   static void SLJIT_CALL runJoin( Array_obj<ELEM> *inArray, String *ioValue)
+   static void SLJIT_FUNC runJoin( Array_obj<ELEM> *inArray, String *ioValue)
    {
       TRY_NATIVE
       JitStore(ioValue, inArray->join( JitLoad(ioValue) ));
       CATCH_NATIVE
    }
 
-   static void SLJIT_CALL runElem( Array_obj<ELEM> *inArray, int inIndex)
+   static void SLJIT_FUNC runElem( Array_obj<ELEM> *inArray, int inIndex)
    {
+   TRY_NATIVE
       ELEM &t = Array<ELEM>(inArray)[inIndex];
       CREMENT::run(t);
       #ifdef HXCPP_GC_GENERATIONAL
       if (hx::ContainsPointers<ELEM>())
          HX_OBJ_WB_GET(inArray,hx::PointerOf(t));
       #endif
-   }
+   CATCH_NATIVE
+}
 
-   static int SLJIT_CALL runIntCrement( Array_obj<ELEM> *inArray, int inIndex)
+   static int SLJIT_FUNC runIntCrement( Array_obj<ELEM> *inArray, int inIndex)
    {
+   TRY_NATIVE
       ELEM &t = Array<ELEM>(inArray)[inIndex];
       int result =  ValToInt( CREMENT::run(t) );
       #ifdef HXCPP_GC_GENERATIONAL
@@ -1149,21 +1243,25 @@ struct ArrayBuiltin : public ArrayBuiltinBase
          HX_OBJ_WB_GET(inArray,hx::PointerOf(t));
       #endif
       return result;
-   }
+   CATCH_NATIVE
+   return 0;
+}
 
-   static void SLJIT_CALL runFloatCrement( Array_obj<ELEM> *inArray, int inIndex, double *d)
+   static void SLJIT_FUNC runFloatCrement( Array_obj<ELEM> *inArray, int inIndex, double *d)
    {
+   TRY_NATIVE
       ELEM &t = Array<ELEM>(inArray)[inIndex];
       JitStore(d, ValToFloat( CREMENT::run(t) ));
       #ifdef HXCPP_GC_GENERATIONAL
       if (hx::ContainsPointers<ELEM>())
          HX_OBJ_WB_GET(inArray,hx::PointerOf(t));
       #endif
+   CATCH_NATIVE
+}
 
-   }
-
-   static hx::Object * SLJIT_CALL runObjCrement( Array_obj<ELEM> *inArray, int inIndex)
+   static hx::Object * SLJIT_FUNC runObjCrement( Array_obj<ELEM> *inArray, int inIndex)
    {
+   TRY_NATIVE
       ELEM &t = Array<ELEM>(inArray)[inIndex];
       Dynamic result( CREMENT::run(t) );
       #ifdef HXCPP_GC_GENERATIONAL
@@ -1171,26 +1269,28 @@ struct ArrayBuiltin : public ArrayBuiltinBase
          HX_OBJ_WB_GET(inArray,hx::PointerOf(t));
       #endif
       return result.mPtr;
-   }
+   CATCH_NATIVE
+   return 0;
+}
 
-   static int SLJIT_CALL runContains( Array_obj<ELEM> *inArray, typename ExprBaseTypeOf<ELEM>::Base inBase)
+   static int SLJIT_FUNC runContains( Array_obj<ELEM> *inArray, typename ExprBaseTypeOf<ELEM>::Base inBase)
    {
       return inArray->contains(inBase);
    }
 
-   static int SLJIT_CALL runRemove( Array_obj<ELEM> *inArray, typename ExprBaseTypeOf<ELEM>::Base inBase)
+   static int SLJIT_FUNC runRemove( Array_obj<ELEM> *inArray, typename ExprBaseTypeOf<ELEM>::Base inBase)
    {
       return inArray->remove(inBase);
    }
 
 
-   static void SLJIT_CALL runUnshift( Array_obj<ELEM> *inArray, typename ExprBaseTypeOf<ELEM>::Base inBase)
+   static void SLJIT_FUNC runUnshift( Array_obj<ELEM> *inArray, typename ExprBaseTypeOf<ELEM>::Base inBase)
    {
       inArray->unshift(inBase);
    }
 
 
-   static int SLJIT_CALL runIndex( Array_obj<ELEM> *inArray, typename ExprBaseTypeOf<ELEM>::Base inBase, hx::Object *pos)
+   static int SLJIT_FUNC runIndex( Array_obj<ELEM> *inArray, typename ExprBaseTypeOf<ELEM>::Base inBase, hx::Object *pos)
    {
       if (FUNC==afIndexOf)
          return inArray->indexOf(inBase,pos);
@@ -1198,86 +1298,73 @@ struct ArrayBuiltin : public ArrayBuiltinBase
          return inArray->lastIndexOf(inBase,pos);
    }
 
-   static void SLJIT_CALL runInsert( Array_obj<ELEM> *inArray, int pos, typename ExprBaseTypeOf<ELEM>::Base inBase)
+   static void SLJIT_FUNC runInsert( Array_obj<ELEM> *inArray, int pos, typename ExprBaseTypeOf<ELEM>::Base inBase)
    {
       inArray->insert(pos, inBase);
    }
 
    // TODO - string
-   static hx::Object * SLJIT_CALL runShift( Array_obj<ELEM> *inArray )
+   static hx::Object * SLJIT_FUNC runShift( Array_obj<ELEM> *inArray )
    {
       return Dynamic(inArray->shift()).mPtr;
    }
 
-   static hx::Object * SLJIT_CALL runSlice( Array_obj<ELEM> *inArray, int pos, hx::Object *end )
+   static hx::Object * SLJIT_FUNC runSlice( Array_obj<ELEM> *inArray, int pos, hx::Object *end )
    {
       return inArray->slice(pos, end).mPtr;
    }
 
-   static hx::Object * SLJIT_CALL runSplice( Array_obj<ELEM> *inArray, int pos, int len )
+   static hx::Object * SLJIT_FUNC runSplice( Array_obj<ELEM> *inArray, int pos, int len )
    {
       return inArray->splice(pos, len).mPtr;
    }
 
-   static void SLJIT_CALL runRemoveRange( Array_obj<ELEM> *inArray, int pos, int len )
+   static void SLJIT_FUNC runRemoveRange( Array_obj<ELEM> *inArray, int pos, int len )
    {
       inArray->removeRange(pos, len);
    }
 
-   static void SLJIT_CALL runReverse( Array_obj<ELEM> *inArray )
+   static void SLJIT_FUNC runReverse( Array_obj<ELEM> *inArray )
    {
       inArray->reverse();
    }
 
-   static hx::Object *SLJIT_CALL runConcat( Array_obj<ELEM> *inArray, Array_obj<ELEM> *inOther )
+   static hx::Object *SLJIT_FUNC runConcat( Array_obj<ELEM> *inArray, Array_obj<ELEM> *inOther )
    {
+      // A null array to append throws: the exception becomes the script's
+      //  pending one, which the code after the call checks
+      TRY_NATIVE
       return inArray->concat(inOther).mPtr;
+      CATCH_NATIVE
+      return 0;
    }
 
 
-   static hx::Object *SLJIT_CALL runGetIteratator( Array_obj<ELEM> *inArray )
+   static hx::Object *SLJIT_FUNC runGetIteratator( Array_obj<ELEM> *inArray )
    {
       return inArray->iterator().mPtr;
    }
 
-   static hx::Object *SLJIT_CALL runGetKeyValueIteratator( Array_obj<ELEM> *inArray )
+   static hx::Object *SLJIT_FUNC runGetKeyValueIteratator( Array_obj<ELEM> *inArray )
    {
       return inArray->keyValueIterator().mPtr;
    }
 
-   static void SLJIT_CALL runSetSizeExact( Array_obj<ELEM> *inArray, int size )
-   {
-      inArray->__SetSizeExact(size);
-   }
 
-   static void SLJIT_CALL runResize( Array_obj<ELEM> *inArray, int size )
-   {
-      inArray->resize(size);
-   }
-
-
-   static void SLJIT_CALL runToString( Array_obj<ELEM> *inArray, String *outString )
+   static void SLJIT_FUNC runToString( Array_obj<ELEM> *inArray, String *outString )
    {
       TRY_NATIVE
       JitStore(outString, inArray->toString());
       CATCH_NATIVE
    }
 
-   static hx::Object * SLJIT_CALL runCopy( Array_obj<ELEM> *inArray)
+   static hx::Object * SLJIT_FUNC runCopy( Array_obj<ELEM> *inArray)
    {
       return inArray->copy().mPtr;
    }
 
-   static void SLJIT_CALL runBlit( JitMultiArg *inArgs)
-   {
-       // this, inDestElement, inSourceArray, inSourceElement, inElementCount
-       Array_obj<ELEM> *dest = (Array_obj<ELEM> *)inArgs[0].obj;
-       Array_obj<ELEM> *src = (Array_obj<ELEM> *)inArgs[2].obj;
-       dest->blit( inArgs[1].ival, src, inArgs[3].ival, inArgs[4].ival );
-   }
 
-
-   static hx::Object * SLJIT_CALL runProcess( Array_obj<ELEM> *inArray, hx::Object *inFunction)
+   static hx::Object * SLJIT_FUNC runProcess( Array_obj<ELEM> *inArray, hx::Object *inFunction)
    {
       TRY_NATIVE
       if (FUNC==afMap)
@@ -1311,19 +1398,23 @@ struct ArrayBuiltin : public ArrayBuiltinBase
             {
                thisExpr->genCode(compiler, sJitTemp0, etObject);
                genNullReferenceExceptionCheck(compiler, sJitTemp0);
-               JumpId enough = compiler->compare( cmpI_LESS, sJitTemp0.star(jtInt, ArrayBase::lengthOffset()),
-                                                             sJitTemp0.star(jtInt, ArrayBase::allocOffset()) );
-
-               // result comes back in sJitTemp0
-               compiler->callNative( (void *)array_expand,  sJitTemp0 );
-               compiler->comeFrom(enough);
 
                JitTemp arrayThis(compiler,jtPointer);
                compiler->move(arrayThis, sJitTemp0);
 
+               // The value first: an argument that grows the array would otherwise
+               //  leave the room made for it too small
                ExprType elemType = (ExprType)ExprTypeOf<ELEM>::value;
                JitTemp tempVal(compiler,getJitType(elemType));
                args[0]->genCode(compiler, tempVal, elemType);
+
+               compiler->move(sJitTemp0, arrayThis);
+               JumpId enough = compiler->compare( cmpI_LESS, sJitTemp0.star(jtInt, ArrayBase::lengthOffset()),
+                                                             sJitTemp0.star(jtInt, ArrayBase::allocOffset()) );
+
+               compiler->callNative( (void *)array_expand,  sJitTemp0 );
+               compiler->checkException();
+               compiler->comeFrom(enough);
 
                // sJitTemp1 = this
                compiler->move(sJitTemp1, arrayThis);
@@ -1421,6 +1512,7 @@ struct ArrayBuiltin : public ArrayBuiltinBase
 
                   // result comes back in sJitTemp0
                   compiler->callNative( (void *)array_expand_size,  sJitTemp0, sJitTemp1 );
+                  compiler->checkException();
                   // but need to reload sJitTemp1
                   compiler->move(sJitTemp1.as(jtInt), index);
 
@@ -1528,8 +1620,17 @@ struct ArrayBuiltin : public ArrayBuiltinBase
                   // Check length..
                   JumpId lengthOk = compiler->compare( cmpI_LESS, sJitTemp0.as(jtInt),
                                                      sJitTemp1.star(jtInt, ArrayBase::lengthOffset()) );
-                  // Out of bounds - return null / zero
-                  compiler->returnNull(inDest, destType);
+                  // Out of bounds - the element type's zero, as the interpreter
+                  //  and the other targets read it: an Int array's read as a
+                  //  String was "null", not "0"
+                  ExprType outElemType = (ExprType)ExprTypeOf<ELEM>::value;
+                  if ((outElemType==etInt || outElemType==etFloat) && (destType==etString || destType==etObject))
+                  {
+                     compiler->move(sJitTemp2.as(jtInt), (int)0);
+                     compiler->convert(sJitTemp2.as(jtInt), etInt, inDest, destType, isBoolElem());
+                  }
+                  else
+                     compiler->returnNull(inDest, destType);
                   writtenNull = compiler->jump();
 
 
@@ -1880,6 +1981,7 @@ struct ArrayBuiltin : public ArrayBuiltinBase
                genNullReferenceExceptionCheck(compiler, thisVal);
                args[0]->genCode(compiler, sJitArg1.as(jtPointer), etObject);
                compiler->callNative( (void *)runConcat, thisVal, sJitArg1.as(jtPointer));
+               compiler->checkException();
                compiler->convertReturnReg(etObject, inDest, destType);
                break;
             }
@@ -1891,7 +1993,8 @@ struct ArrayBuiltin : public ArrayBuiltinBase
                thisExpr->genCode(compiler, thisVal, etObject);
                genNullReferenceExceptionCheck(compiler, thisVal);
                args[0]->genCode(compiler, sJitArg1.as(jtInt), etInt);
-               compiler->callNative( (void *)runSetSizeExact, thisVal, sJitArg1.as(jtInt));
+               compiler->callNative( (void *)array_set_size_exact, thisVal, sJitArg1.as(jtInt));
+               compiler->checkException();
                break;
             }
 
@@ -1901,7 +2004,8 @@ struct ArrayBuiltin : public ArrayBuiltinBase
                thisExpr->genCode(compiler, thisVal, etObject);
                genNullReferenceExceptionCheck(compiler, thisVal);
                args[0]->genCode(compiler, sJitArg1.as(jtInt), etInt);
-               compiler->callNative( (void *)runResize, thisVal, sJitArg1.as(jtInt));
+               compiler->callNative( (void *)array_resize, thisVal, sJitArg1.as(jtInt));
+               compiler->checkException();
                break;
             }
 
@@ -1916,7 +2020,8 @@ struct ArrayBuiltin : public ArrayBuiltinBase
                args[1]->genCode(compiler, fargs.arg(2,jtPointer), etObject);
                args[2]->genCode(compiler, fargs.arg(3,jtInt), etInt);
                args[3]->genCode(compiler, fargs.arg(4,jtInt), etInt);
-               compiler->callNative( (void *)runBlit, fargs );
+               compiler->callNative( (void *)array_blit, fargs );
+               compiler->checkException();
                break;
             }
 
@@ -1936,23 +2041,28 @@ struct ArrayBuiltin : public ArrayBuiltinBase
                if (destType==etVoid || destType==etNull)
                {
                   compiler->callNative( (void *)runElem, thisVal, sJitTemp1 );
+                  compiler->checkException();
                }
                else if (destType==etInt)
                {
                   compiler->callNative( (void *)runIntCrement, thisVal, sJitTemp1 );
+                  compiler->checkException();
                   compiler->move( inDest.as(jtInt), sJitReturnReg.as(jtInt) );
                }
                else if (destType==etFloat)
                {
                   JitTemp tempFloat(compiler, jtFloat);
                   JitVal dVal = isMemoryVal(inDest) ? inDest : tempFloat;
-                  compiler->callNative( (void *)runFloatCrement, thisVal, sJitTemp1 );
+                  // The result goes where dVal is: a float in memory is passed by address
+                  compiler->callNative( (void *)runFloatCrement, thisVal, sJitTemp1, dVal.as(jtFloat) );
+                  compiler->checkException();
                   if (!isMemoryVal(inDest))
                      compiler->move(inDest.as(jtFloat), tempFloat);
                }
                else
                {
                   compiler->callNative( (void *)runObjCrement, thisVal, sJitTemp1 );
+                  compiler->checkException();
                   compiler->convertReturnReg(etObject, inDest, destType);
                }
             }

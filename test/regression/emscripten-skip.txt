@@ -6,12 +6,18 @@
 
 AnonConcurrentString: threads
 ArrayConcurrentString: threads
+AtomicFieldSpinSafePoint: threads (std::thread, which needs a pthreads build)
+AtomicSafePointUnregisteredThread: threads (std::thread, which needs a pthreads build)
+AtomicSpinSafePoint: threads (std::thread, which needs a pthreads build)
 AttachedThreadId: threads (std::thread, which needs a pthreads build)
 CffiNekoNullBoolWithoutInit: runs neko, which loads an ndll the test builds
 CffiNekoValueTags: runs neko, which loads an ndll the test builds
 CffiPrimeAfterCffi: loads an ndll it builds, and Emscripten links statically
 CffiPrimeUnicodeFallback: loads an ndll it builds, and Emscripten links statically
 CffiQuietMissingPrimitive: loads an ndll it builds, and Emscripten links statically
+ConditionTimedWait: threads
+CppiaAdoptInstances: threads (std::thread, which needs a pthreads build)
+CppiaAdoptLayouts: compares the cppia JIT, which Emscripten has not
 CppiaArrayAccess: its host is the first --next section, which -D emscripten does not reach
 CppiaBreakpoints: threads
 CppiaHostArgs: processes
@@ -20,9 +26,12 @@ CppiaHostMismatch: its host is the first --next section, which -D emscripten doe
 CppiaJitBuiltins: threads
 CppiaJitThrowNull: its host is the first --next section, which -D emscripten does not reach
 CppiaLazyJit: threads, and Emscripten has no cppia JIT
+CppiaMalformedLoads: compares the cppia JIT, which Emscripten has not
 CppiaModuleFree: threads
 CppiaModuleRetained: threads
+CppiaNullDynamicArray: its host is the first --next section, which -D emscripten does not reach, and it runs the script under the JIT too, and Emscripten has no cppia JIT
 CppiaStackSize: threads (std::thread, which needs a pthreads build)
+CppiaThreadedLookups: threads
 DateTimezoneCache: Emscripten takes the local zone from JavaScript and ignores TZ
 ExitWithBusyWorker: processes and threads
 FileFinalizerFlush: threads (std::thread, which needs a pthreads build)
@@ -30,7 +39,10 @@ FinalizerExceptionState: threads (std::thread, which needs a pthreads build)
 FinalizersAcrossFreeZones: threads
 GcConcurrentCensus: threads (std::thread, which needs a pthreads build)
 GcFinalizerPromotion: threads (std::thread, which needs a pthreads build)
+GcFreeZoneAllocationReported: threads and processes
+GcFreeZoneLeafNatives: threads and processes
 GcFreeZoneNestedGuard: single-threaded Emscripten builds have no GC-free zones, so a guard enters none
+GcFreeZoneThreadWaits: threads
 GcHeapGrows: expects the desktop 20 MB working target; other platforms, Emscripten included, use 8 MB
 GcIdentityBurst: threads (std::thread, which needs a pthreads build)
 GcLargeInteriorRoot: threads (std::thread, which needs a pthreads build)
@@ -41,6 +53,7 @@ GcRunKeepsHeap: expects the desktop 20 MB working target; other platforms, Emscr
 GcScopeOwnership: counts thread attachments, which single-threaded Emscripten builds do not make
 GcSmallNursery: threads (std::thread, which needs a pthreads build)
 GcStackLargeContainer: threads (std::thread, which needs a pthreads build)
+GcStdoutBlocked: processes (runs itself) and threads
 GcTraceDeepGraph: processes (runs itself) and threads (std::thread, which needs a pthreads build)
 GcTraceLargeObjects: processes (runs itself)
 GcWeakMapChain: threads
@@ -80,19 +93,25 @@ ProcessExitCodeTwice: processes
 ProcessPosixStartError: processes
 ProcessReapAfterClose: processes
 ProcessSigpipeHandler: processes
+ProcessStdinCloseCollects: processes and threads
 ProcessWaitError: processes
+PthreadFastTls: threads
 RegexpConcurrentCollection: threads
 RegexpFailedSubjectRetention: threads (std::thread, which needs a pthreads build)
 RegexpNativeMemoryPressure: threads (std::thread, which needs a pthreads build)
 RegexpObsoleteSubject: threads (std::thread, which needs a pthreads build)
 RegisterHeldRoots: threads
 RootWalkRace: threads (std::thread, which needs a pthreads build)
+SafePointInGcFreeZone: threads
 SemaphoreLoopCollect: threads
+SleepLongDuration: threads
 SocketEmptyBytes: sockets
 SocketIpv6Accept: sockets
+SocketIpv6AddressLength: sockets
 SocketIpv6ConcurrentFormat: threads (std::thread, which needs a pthreads build)
 SocketLibraryHandle: sockets
 SocketReadAhead: sockets
+SocketSelectLongTimeout: sockets
 SocketTinyTimeout: sockets
 SqliteNativeMemoryPressure: threads (std::thread, which needs a pthreads build)
 SqliteResultConnectionLifetime: threads (std::thread, which needs a pthreads build)
@@ -106,8 +125,10 @@ SslSniName: sockets
 ThreadEndsAtExit: threads
 ThreadEndsAtExitDebugger: threads
 ThreadEndsWhileCollecting: threads
+ThreadScratchApi4: threads
 ThreadWaitTimeouts: threads
 TimerStampFirstCall: threads
+TlsHighSlot: threads
 UncaughtNullException: processes (runs itself)
 WeakAdapterDepth: threads (std::thread, which needs a pthreads build)
 WeakMapIndirectChain: threads (std::thread, which needs a pthreads build)

@@ -23,6 +23,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || ((github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) && github.sha) || github.ref }}
   cancel-in-progress: true
 
+# A pull request runs the quick checks, the sanitizers and the core suites on
+# Linux 64, Windows 64 and macOS arm64. Pushes to main and release branches
+# run everything, and a failure there is fixed or tracked like any other
 jobs:
   check-headers:
     name: Check headers
@@ -41,6 +44,21 @@ jobs:
           include
       name: Check public headers
 
+    # Every header hxcpp.h and the runtime include must be in haxe-target.xml's
+    # depend lists, or editing it rebuilds nothing (libhxcpp #469)
+    - name: Check the build tool's depend lists
+      run: python3 tools/check-depends.py
+
+    - uses: krdlab/setup-haxe@v2
+      with:
+        haxe-version: 4.3.7
+
+    # The jobs build the build tool for neko only, so a change that broke the
+    # C++ build tool, which run.n prefers once someone has built it, went
+    # unseen (libhxcpp #471)
+    - name: Type-check the C++ build tool
+      run: haxe -cp tools/hxcpp -main BuildTool -D HXCPP_NEKO_BUILDTOOL=1 -cpp out --no-output
+
   check-gc-defines:
     name: Check GC defines
     runs-on: ubuntu-latest
@@ -55,6 +73,7 @@ jobs:
 
   check-msvc-llvm:
     name: Check MSVC builds with clang-cl
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
     - name: checkout
@@ -64,6 +83,17 @@ jobs:
       uses: ./.github/workflows/setup
       with:
         haxe: 4.3.7
+
+    # The runner's own LLVM, first on PATH, can be older than the newest MSVC
+    # STL accepts (STL1000 wanted Clang 22 from MSVC 14.52 when the runner had
+    # Clang 20), so the build uses the clang-cl Visual Studio ships with its STL
+    - name: Use Visual Studio's clang-cl
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+        $llvm = Join-Path $vs "VC\Tools\Llvm\x64\bin"
+        if (!(Test-Path (Join-Path $llvm "clang-cl.exe"))) { throw "Visual Studio has no clang-cl in $llvm" }
+        & (Join-Path $llvm "clang-cl.exe") --version
+        $llvm | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
     - name: Build the runtime tests
       working-directory: test/haxe
@@ -75,6 +105,7 @@ jobs:
 
   check-android:
     name: Build for Android (${{ matrix.abi }})
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -113,6 +144,7 @@ jobs:
 
   check-musl:
     name: Check Linux with musl
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
     - name: checkout
@@ -130,48 +162,6 @@ jobs:
     # Alpine packages Neko only in edge so far
     - name: Build and run the regression tests on Alpine
       run: docker run --rm -v "$PWD:/w" -w /w alpine:edge sh -c "apk add --no-cache neko g++ linux-headers && sh test/regression/run-generated.sh"
-
-  # Haxe 5.0.0-preview.1 passes API level 500 but generates code for the level
-  # 430 runtime, and the build tool builds it against that runtime
-  # (BuildTool.haxeRuntimeLevels). Every suite runs with it on Linux, and the
-  # core suites on Windows and macOS arm64.
-  haxe5-preview-linux:
-    name: Haxe 5.0.0-preview.1 / Linux 64
-    needs: [check-headers, check-gc-defines]
-    uses: ./.github/workflows/test.yml
-    with:
-      haxe: 5.0.0-preview.1
-      arch: 64
-      sep: /
-      ext: .dso
-      os: ubuntu-latest
-      stress: '["default generational-verify"]'
-      bindir: Linux64
-
-  haxe5-preview-windows:
-    name: Haxe 5.0.0-preview.1 / Windows 64
-    needs: [check-headers, check-gc-defines]
-    uses: ./.github/workflows/test.yml
-    with:
-      haxe: 5.0.0-preview.1
-      arch: 64
-      sep: \
-      ext: .dll
-      os: windows-latest
-      scope: smoke
-
-  haxe5-preview-macos:
-    name: Haxe 5.0.0-preview.1 / macOS arm64
-    needs: [check-headers, check-gc-defines]
-    uses: ./.github/workflows/test.yml
-    with:
-      haxe: 5.0.0-preview.1
-      arch: Arm64
-      sep: /
-      ext: .dylib
-      os: macos-latest
-      scope: smoke
-      bindir: MacArm64
 
   # The regression, std and GC stress suites under UBSan, ASan and TSan. A
   # sanitizer report fails its suite; the reports go to files because the
@@ -250,6 +240,7 @@ jobs:
   # a browser's event loop, workers or cross-origin isolation (libhxcpp #337).
   check-emscripten:
     name: Check Emscripten
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -300,6 +291,10 @@ jobs:
       if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
       run: timeout 1200 sh test/emscripten/exceptions/run.sh
 
+    - name: Rebuild with HXCPP_LINK_NO_EXCEPTIONS, without the compile cache
+      if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+      run: timeout 1200 sh test/emscripten/link_no_exceptions.sh
+
     - name: Run the Embind test
       if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
       run: timeout 600 sh test/emscripten/embind/run.sh
@@ -312,6 +307,7 @@ jobs:
 
   check-pgo:
     name: Check HXCPP_PGO with ${{ matrix.name }}
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -339,6 +335,7 @@ jobs:
 
   check-haxelib:
     name: Check installing with haxelib
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -357,6 +354,10 @@ jobs:
       # Git Bash on Windows
       shell: bash
 
+    - run: bash test/release_stamp/check.sh
+      name: What the release stamps into the package
+      shell: bash
+
 
   # The test suites on every platform with the stable Haxe; nightly.yml runs
   # them with the Haxe nightly build once a day
@@ -368,3 +369,4 @@ jobs:
     uses: ./.github/workflows/platforms.yml
     with:
       haxe: 4.3.7
+      pr: ${{ github.event_name == 'pull_request' }}

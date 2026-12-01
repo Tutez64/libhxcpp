@@ -50,7 +50,10 @@ struct Deque : public Array_obj<Dynamic>
 		}
 		else if (head > 64 && head >= length - head)
 		{
-			// Compact once the consumed prefix dominates - O(1) amortized
+			// Compact once the consumed prefix dominates - O(1) amortized.
+			// An incremental cycle may have scanned the slots the items move
+			// to and not those they come from, so it scans the queue again
+			HX_INCREMENTAL_MUTATION(this);
 			int remaining = length - head;
 			::memmove(items, items + head, remaining * sizeof(Dynamic));
 			::memset(items + remaining, 0, head * sizeof(Dynamic));
@@ -79,6 +82,8 @@ struct Deque : public Array_obj<Dynamic>
 	// building an n-deep queue that way was O(n^2) while holding the lock
 	void openFront()
 	{
+		// The items move, as for a compaction in popHead
+		HX_INCREMENTAL_MUTATION(this);
 		int count = length;
 		int gap = count >> 1;
 		if (gap < 16)
@@ -126,9 +131,9 @@ struct Deque : public Array_obj<Dynamic>
 			__hxcpp_gc_safe_point();
 		if (!inMutex.TryLock())
 		{
-			hx::EnterGCFreeZone();
+			// Keeps a zone the caller is in, as Mutex does
+			hx::AutoGCFreeZone zone;
 			inMutex.Lock();
-			hx::ExitGCFreeZone();
 		}
 	}
 
@@ -160,9 +165,10 @@ struct Deque : public Array_obj<Dynamic>
 			{
 				mSemaphore.Reset();
 				mMutex.Unlock();
-				hx::EnterGCFreeZone();
-				mSemaphore.Wait();
-				hx::ExitGCFreeZone();
+				{
+					hx::AutoGCFreeZone zone;
+					mSemaphore.Wait();
+				}
 				lockFor(mMutex);
 			}
 		}
@@ -199,10 +205,9 @@ struct Deque : public Array_obj<Dynamic>
 		lockFor(mSemaphore.mMutex);
 		if (inBlock && !hasItems())
 		{
-			hx::EnterGCFreeZone();
+			hx::AutoGCFreeZone zone;
 			while(!hasItems())
 				mSemaphore.QWait();
-			hx::ExitGCFreeZone();
 		}
 		Dynamic result = popHead();
 		if (hasItems())
@@ -454,12 +459,12 @@ public:
 					return false;
 			}
 
-			hx::EnterGCFreeZone();
+			// Keeps a zone the caller is in, as Mutex does
+			hx::AutoGCFreeZone zone;
 			if (inTimeout<0)
 				mNotEmpty.Wait( );
 			else
 				mNotEmpty.WaitSeconds(wait);
-			hx::ExitGCFreeZone();
 		}
 	}
 	void Release()

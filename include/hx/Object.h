@@ -39,21 +39,12 @@ HXCPP_EXTERN_CLASS_ATTRIBUTES null BadCast();
 
 #ifdef HXCPP_SCRIPTABLE
 
-// CPPIA_CALL = fastcall on x86(32), nothing otherwise
-#if (defined(_WIN32) && !defined(_M_X64) && !defined(__x86_64__) && !defined(_ARM_) ) || \
-   defined(HXCPP_X86) || defined(__i386__) || defined(__i386) || \
-   (!defined(_WIN32) && !defined(_ARM_) && !defined(__arm__) && !defined(__aarch64__) && !defined(__x86_64__) )
-
-   #if defined(__GNUC__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-      #define CPPIA_CALL __attribute__ ((fastcall))
-   #elif defined(_MSC_VER)
-      #define CPPIA_CALL __fastcall
-   #endif
-#endif
-
-#ifndef CPPIA_CALL
-   #define CPPIA_CALL
-#endif
+// The calling convention of the script stubs Haxe generates into host code,
+// which the runtime and the cppia JIT call. It is the C one on every platform,
+// as sljit's is since 0.95. It was fastcall on 32-bit x86, so there a host
+// object compiled with older headers does not match this runtime
+// (openfl/libhxcpp#419). Haxe still writes the name, so it stays.
+#define CPPIA_CALL
 
 
 typedef void (CPPIA_CALL *StackExecute)(struct StackContext *ctx);
@@ -252,6 +243,25 @@ public:
    static void __boot();
 };
 
+// Whether inPtr, not null, is a T, for ObjectPtr<T> casts and TCanCast<T>. A
+// class id says that, but a generated enum has none of its own: it inherits
+// EnumBase_obj's clsIdEnum, which every enum value has, so a value of any enum
+// passed for every enum. HX_DO_ENUM_RTTI gives such an enum
+// _hx_isEnumValueOf, which compares the value's class with the enum's. An
+// enum whose class was never registered, as an extern written by hand in
+// C++ may be, has no class to compare, and takes any enum value as before.
+template <typename T>
+inline auto IsInstanceOfType(hx::Object *inPtr, int) -> decltype(T::_hx_isEnumValueOf(inPtr))
+{
+   return T::_hx_isEnumValueOf(inPtr);
+}
+
+template <typename T>
+inline bool IsInstanceOfType(hx::Object *inPtr, long)
+{
+   return inPtr->_hx_isInstanceOf(T::_hx_ClassId);
+}
+
 // --- hx::ObjectPtr ---------------------------------------------------------------
 //
 // This class simply provides syntax so that pointers can be written as objects,
@@ -272,7 +282,7 @@ protected:
    {
       if (inPtr)
       {
-         mPtr = inPtr->_hx_isInstanceOf(OBJ_::_hx_ClassId) ? reinterpret_cast<OBJ_*>(inPtr) : 0;
+         mPtr = ::hx::IsInstanceOfType<OBJ_>(inPtr, 0) ? reinterpret_cast<OBJ_ *>(inPtr) : 0;
 
          if (inThrowOnInvalid && !mPtr)
             ::hx::BadCast();

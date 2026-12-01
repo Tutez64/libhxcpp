@@ -54,14 +54,10 @@ void hx::thread::CountingSemaphore_obj::release()
 
 bool hx::thread::CountingSemaphore_obj::tryAcquire(Null<double> timeout)
 {
-	// A negative timeout waits with no limit, as __hxcpp_lock_wait does: Haxe 5's
-	// Lock.wait() passes -1 when it is given no timeout. NaN still returns at once.
-	if (timeout.Default(0) < 0)
-	{
-		acquire();
-		return true;
-	}
-
+	// A timeout that is not positive, null and NaN among them, tries once and
+	// returns. A negative one has run out already, as tryAcquire(deadline - now)
+	// has once the deadline passes, and -1 is no exception: waiting with no
+	// limit is acquire()'s job (libhxcpp #461)
 	if (impl->permits > 0)
 	{
 		impl->permits--;

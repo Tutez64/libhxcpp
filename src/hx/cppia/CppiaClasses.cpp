@@ -149,7 +149,7 @@ struct InterfaceAdapterExpr : public CppiaExpr
    // Compiled code calls a slot's compiled function directly, so the adapter
    // is compiled too: a call to the same native code. An exception cannot
    // unwind through compiled frames, so it is handed back in ctx->exception.
-   static void SLJIT_CALL runCompiled(CppiaCtx *ctx, InterfaceAdapterExpr *inAdapter)
+   static void SLJIT_FUNC runCompiled(CppiaCtx *ctx, InterfaceAdapterExpr *inAdapter)
    {
       TRY_NATIVE
          run(ctx, inAdapter);
@@ -242,7 +242,7 @@ struct CppiaEnumConstructor : public CppiaOwned<CppiaEnumConstructor>
    }
 
    #ifdef CPPIA_JIT
-   static EnumBase_obj * SLJIT_CALL createEnumBase( CppiaEnumConstructor *enumCtor)
+   static EnumBase_obj * SLJIT_FUNC createEnumBase( CppiaEnumConstructor *enumCtor)
    {
       EnumBase_obj *result = new ((int)enumCtor->args.size()*sizeof(cpp::Variant)) CppiaEnumBase(enumCtor->classInfo);
       result->_hx_setIdentity(enumCtor->name, enumCtor->index, enumCtor->args.size());
@@ -264,7 +264,7 @@ struct CppiaEnumConstructor : public CppiaOwned<CppiaEnumConstructor>
    }
 
    #ifdef HXCPP_GC_GENERATIONAL
-   static hx::Object * SLJIT_CALL rememberIfPromoted(hx::Object *inEnum)
+   static hx::Object * SLJIT_FUNC rememberIfPromoted(hx::Object *inEnum)
    {
       HX_OBJ_WB_NEW_MARKED_OBJECT(inEnum);
       return inEnum;
@@ -354,19 +354,21 @@ hx::Object *createEnumClosure(CppiaEnumConstructor &inContructor)
 
 
 #ifdef CPPIA_JIT
-void SLJIT_CALL createEnum(hx::Class_obj *inClass, String *inName, int inArgs)
+void SLJIT_FUNC createEnum(hx::Class_obj *inClass, String *inName, int inArgs)
 {
    StackContext *ctx = StackContext::getCurrent();
 
    // ctx.pointer points to end-of-args
    unsigned char *oldPointer = ctx->pointer;
+   // The arguments are frame slots, which can be unaligned (see
+   //  StackContext::getSlot), and so is the slot the result goes back to
    hx::Object **base = ((hx::Object **)(ctx->frame) );
    Array<Dynamic> args = Array_obj<Dynamic>::__new(inArgs);
 
    TRY_NATIVE
       for(int i=0;i<inArgs;i++)
-         args[i] = Dynamic(base[i]);
-      base[0] = inClass->ConstructEnum(*inName, args).mPtr;
+         args[i] = Dynamic(JitArg(base,i));
+      JitStore(base, inClass->ConstructEnum(*inName, args).mPtr);
   
    CATCH_NATIVE
    ctx->pointer = oldPointer;
@@ -408,6 +410,13 @@ struct EnumField : public CppiaDynamicExpr
          if (!type->cppiaClass->isEnum)
             throw "Field of non-enum";
          value = type->cppiaClass->findEnum(fieldId);
+         // Was a null value, dereferenced when used or compiled
+         if (!value)
+            throw "Unknown enum constructor";
+         // A call with arguments to a constructor that takes others; none
+         //  is the constructor as a function
+         if (args.size() && args.size()!=value->args.size())
+            throw "Bad enum arg count";
       }
       else
       {
@@ -502,6 +511,7 @@ struct EnumField : public CppiaDynamicExpr
          compiler->add(sJitCtxFrame, sJitFrame, compiler->getCurrentFrameSize());
 
          compiler->callNative((void *)createEnum,(void *)enumClass.mPtr,(void *)&enumName,(int)args.size() );
+         compiler->checkException();
 
          if (destType!=etVoid && destType!=etNull)
             compiler->convertResult( etObject, inDest, destType );
@@ -540,6 +550,7 @@ CppiaClassInfo::CppiaClassInfo(CppiaModule &inCppia) : cppia(inCppia)
    classSize = 0;
    newFunc = 0;
    initExpr = 0;
+   initStackSize = 0;
    enumMeta = 0;
    isInterface = false;
    interfaceSlotSize = 0;
@@ -849,6 +860,15 @@ void CppiaClassInfo::dump()
    dumpVars("Static dyns",staticDynamicFunctions);
 }
 
+int CppiaClassInfo::mostEnumArgs()
+{
+   size_t most = 0;
+   for(size_t i=0;i<enumConstructors.size();i++)
+      if (enumConstructors[i]->args.size()>most)
+         most = enumConstructors[i]->args.size();
+   return (int)most;
+}
+
 CppiaEnumConstructor *CppiaClassInfo::findEnum(int inFieldId)
 {
    for(int i=0;i<enumConstructors.size();i++)
@@ -967,6 +987,10 @@ bool CppiaClassInfo::load(CppiaStream &inStream)
 
     if (isNew)
     {
+       // A second class with one type id overwrote the first's, and wrote
+       //  outside the vtable made for it
+       if (cppia.types[typeId]->cppiaClass)
+          throw "Duplicate class";
        cppia.types[typeId]->cppiaClass = this;
     }
     else
@@ -1414,6 +1438,10 @@ void CppiaClassInfo::linkTypes()
    {
       if (staticFunctions[i]->name == "new")
       {
+         // A super call or a new runs it as a function, but a malformed file
+         //  can give a bare RETURN for its body, or an interface's no body
+         if (!staticFunctions[i]->funExpr)
+            throw "Constructor is not a function";
          newFunc = staticFunctions[i];
          staticFunctions.erase( staticFunctions.begin() + i);
       }
@@ -1501,7 +1529,17 @@ void CppiaClassInfo::link()
       newFunc->link();
 
    if (initExpr)
+   {
+      // A class's __init__ is an expression rather than a function, but its
+      //  locals still need slots, so it gets a frame of its own
+      StackLayout *oldLayout = cppia.layout;
+      StackLayout layout(0);
+      layout.returnType = etVoid;
+      cppia.layout = &layout;
       initExpr = initExpr->link(cppia);
+      cppia.layout = oldLayout;
+      initStackSize = layout.size;
+   }
 
    // Functions
    for(int i=0;i<memberFunctions.size();i++)
@@ -1665,7 +1703,18 @@ void CppiaClassInfo::init(CppiaCtx *ctx, int inPhase)
    else if (inPhase==1)
    {
       if (initExpr)
+      {
+         // `this` is pushed already
+         int locals = initStackSize - (int)sizeof(void *);
+         if (locals>0)
+         {
+            if (ctx->pointer + locals > ctx->stackEnd && !ctx->growScriptStack(locals))
+               hx::Throw( HX_CSTRING("Stack Overflow") );
+            memset(ctx->pointer, 0, locals);
+            ctx->pointer += locals;
+         }
          initExpr->runVoid(ctx);
+      }
    }
 }
 
@@ -2220,8 +2269,11 @@ void *hx::Object::_hx_getInterface(int inId)
    if (!vtable)
       return 0;
    CppiaClassInfo *info = ((CppiaClassInfo *)vtable[-1]);
-   void *result = info->interfaceScriptTables[inId];
-   return info->interfaceScriptTables[inId];
+   // Filled when the class links. operator[] inserted an entry for each
+   //  interface asked about that the class does not implement, from whichever
+   //  thread asked, while others searched the same map (libhxcpp #466)
+   std::map<int, void *>::iterator it = info->interfaceScriptTables.find(inId);
+   return it==info->interfaceScriptTables.end() ? 0 : it->second;
 }
 
 

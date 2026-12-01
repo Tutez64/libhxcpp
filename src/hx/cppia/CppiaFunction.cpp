@@ -15,11 +15,6 @@ static int sTypeSize[] = { 0, 0, sizeof(hx::Object *), sizeof(String), sizeof(Fl
 String sInvalidArgCount = HX_CSTRING("Invalid arguement count");
 
 
-#ifdef CPPIA_JIT
-void SLJIT_CALL argToInt(CppiaCtx *ctx) { ctx->pushInt( (* (hx::Object **)(ctx->pointer))->__ToInt() ); }
-void SLJIT_CALL argToDouble(CppiaCtx *ctx) { ctx->pushFloat( (* (hx::Object **)(ctx->pointer))->__ToDouble() ); }
-void SLJIT_CALL argToString(CppiaCtx *ctx) { ctx->pushString( (* (hx::Object **)(ctx->pointer))->__ToString() ); }
-#endif
 
 
 
@@ -169,6 +164,10 @@ CppiaExpr *ScriptCallable::link(CppiaModule &inModule)
    inModule.layout = &layout;
    data = &inModule;
 
+   // A module's main, which names no type, uses the first, which a malformed
+   //  module may not have
+   if (returnTypeId<0 || returnTypeId>=(int)inModule.types.size())
+      throw "Bad type id";
    returnType = inModule.types[ returnTypeId ]->expressionType;
    isBoolReturn = inModule.types[ returnTypeId ]->haxeClass==ClassOf<bool>();
    layout.returnType = returnType;
@@ -240,7 +239,7 @@ static unsigned char *scriptableBase(unsigned char *inStack, int stackSize,
 static bool isJitted(const ScriptCallable *inFunc)
 {
    #ifdef CPPIA_JIT
-   return inFunc->compiled!=0;
+   return inFunc->getCompiled()!=0;
    #else
    return false;
    #endif
@@ -318,22 +317,6 @@ int ScriptCallable::Hash(int value, const char *inString)
 #ifdef CPPIA_JIT
 
 
-int SLJIT_CALL objectToInt(hx::Object *obj) { return obj->__ToInt(); }
-void SLJIT_CALL frameToDouble(CppiaCtx *inCtx) { inCtx->returnFloat( inCtx->getObject() ); }
-//void objectToInt(CppiaCtx *inCtx) { inCtx->returnInt( inCtx->getObject() ); }
-void SLJIT_CALL objectToDouble(CppiaCtx *inCtx) { inCtx->returnFloat( inCtx->getObject() ); }
-void SLJIT_CALL objectToDoublePointer(CppiaCtx *inCtx)
-{
-   *(double *)inCtx->pointer = (*(hx::Object **)inCtx->pointer)->__ToDouble();
-}
-void SLJIT_CALL objectToStringPointer(CppiaCtx *inCtx)
-{
-   *(String *)inCtx->pointer = (*(hx::Object **)inCtx->pointer)->toString();
-}
-void SLJIT_CALL objectToString(CppiaCtx *inCtx) { inCtx->returnString( inCtx->getObject() ); }
-void SLJIT_CALL stringToObject(CppiaCtx *inCtx) { inCtx->returnObject( inCtx->getString() ); }
-void SLJIT_CALL intToObject(CppiaCtx *inCtx) { inCtx->returnObject( inCtx->getInt() ); }
-void SLJIT_CALL doubleToObject(CppiaCtx *inCtx) { inCtx->returnObject( inCtx->getFloat() ); }
 
 
 
@@ -422,7 +405,7 @@ void ScriptCallable::genModuleAnchor(CppiaCompiler *compiler)
 }
 
 #ifdef HXCPP_DEBUGGER
-static void SLJIT_CALL zeroLocals(unsigned char *inLocals, void *inSize)
+static void SLJIT_FUNC zeroLocals(unsigned char *inLocals, void *inSize)
 {
    memset(inLocals, 0, (size_t)inSize);
 }
@@ -584,14 +567,18 @@ void ScriptCallable::runFunction(CppiaCtx *ctx)
 {
 
    #ifdef CPPIA_JIT
-   if (lazy && !compiled)
+   CppiaFunc code = getCompiled();
+   if (lazy && !code)
+   {
       compileLazy();
-   if (compiled)
+      code = getCompiled();
+   }
+   if (code)
    {
       {
       AutoFrame frame(ctx);
       //printf("Running compiled code...\n");
-      compiled(ctx);
+      code(ctx);
       //printf("Done.\n");
       }
       if (ctx->exception)
@@ -635,14 +622,18 @@ void ScriptCallable::runFunction(CppiaCtx *ctx)
 void ScriptCallable::runFunctionClosure(CppiaCtx *ctx)
 {
    #ifdef CPPIA_JIT
-   if (lazy && !compiled)
+   CppiaFunc code = getCompiled();
+   if (lazy && !code)
+   {
       compileLazy();
-   if (compiled)
+      code = getCompiled();
+   }
+   if (code)
    {
       {
       AutoFrame frame(ctx);
       //printf("Running compiled code...\n");
-      compiled(ctx);
+      code(ctx);
       //printf("Done.\n");
       }
       if (ctx->exception)
@@ -725,12 +716,12 @@ void ScriptCallable::addExtraDefaults(CppiaCtx *ctx,int inHave)
 #ifdef CPPIA_JIT
 
 #ifdef HXCPP_STACK_TRACE
-static void SLJIT_CALL pushFrame(StackContext *inCtx, StackFrame *inFrame )
+static void SLJIT_FUNC pushFrame(StackContext *inCtx, StackFrame *inFrame )
 {
    inCtx->pushFrame(inFrame);
 }
 
-static void SLJIT_CALL popFrame(StackContext *inCtx, StackFrame *inFrame)
+static void SLJIT_FUNC popFrame(StackContext *inCtx, StackFrame *inFrame)
 {
    inCtx->popFrame(inFrame);
 }
@@ -790,7 +781,7 @@ void ScriptCallable::compile()
       #ifdef HXCPP_STACK_TRACE
       compiler->freeTempSize(sizeof(StackFrame));
       #endif
-      compiler->beginGeneration(1);
+      compiler->beginGeneration();
 
       // Second pass does the job
       #ifdef HXCPP_STACK_TRACE
@@ -810,9 +801,8 @@ void ScriptCallable::compile()
 
       CppiaFunc code = compiler->finishGeneration();
       // Another thread can find the code through compiled as soon as it is set
-      std::atomic_thread_fence(std::memory_order_release);
-      compiled = code;
       ownsCompiled = true;
+      setCompiled(code);
 
       delete compiler;
    }
@@ -900,13 +890,17 @@ public:
       }
 
       #ifdef CPPIA_JIT
-      if (function->lazy && !function->compiled)
+      CppiaFunc code = function->getCompiled();
+      if (function->lazy && !code)
+      {
          function->compileLazy();
-      if (function->compiled)
+         code = function->getCompiled();
+      }
+      if (code)
       {
          {
          AutoFrame frame(ctx);
-         function->compiled(ctx);
+         code(ctx);
          }
          if (ctx->exception)
          {
@@ -1176,6 +1170,10 @@ void CppiaFunction::load(CppiaStream &stream,bool inExpectBody)
       funExpr = dynamic_cast<ScriptCallable *>(body);
       if (!funExpr && name!="__init__" && std::string(body->getName())!="RetVal")
          throw "Function body is not a function";
+      // A dynamic function's value is a closure of the function, made as its
+      //  class boots or an instance is made, so it cannot be abstract
+      if (!funExpr && isDynamic)
+         throw "Dynamic function is not a function";
    }
    stream.module->creatingFunction = 0;
 }
