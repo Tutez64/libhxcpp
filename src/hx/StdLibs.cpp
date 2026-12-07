@@ -32,6 +32,7 @@ typedef int64_t __int64;
 #endif
 #include <string>
 #include <map>
+#include <vector>
 #include <stdio.h>
 #include <time.h>
 #include <clocale>
@@ -56,6 +57,398 @@ void __hx_stack_push_last_exception();
 int _hxcpp_argc = 0;
 char **_hxcpp_argv = 0;
 
+#if defined(HX_WINDOWS) && !defined(HX_WINRT)
+
+// One argument as UTF-8, kept for the life of the program as main's own are
+static char *hxUtf8Argument(const wchar_t *inText, int inLength)
+{
+   int bytes = inLength ? WideCharToMultiByte(CP_UTF8, 0, inText, inLength, 0, 0, 0, 0) : 0;
+   char *result = (char *)malloc(bytes + 1);
+   if (bytes)
+      WideCharToMultiByte(CP_UTF8, 0, inText, inLength, result, bytes, 0, 0);
+   result[bytes] = '\0';
+   return result;
+}
+
+// Text of the ANSI code page as UTF-16. False when there is none to give:
+// the text is empty, or Windows will not convert it.
+static bool hxWideFromAnsi(const char *inText, std::vector<wchar_t> &outUnits)
+{
+   int length = (int)strlen(inText);
+   int count = length ? MultiByteToWideChar(CP_ACP, 0, inText, length, 0, 0) : 0;
+   if (count <= 0)
+      return false;
+   outUnits.resize(count);
+   return MultiByteToWideChar(CP_ACP, 0, inText, length, &outUnits[0], count) == count;
+}
+
+// Splits a command line by the rules of Microsoft's C runtime, "Parsing C
+// command-line arguments" in its documentation, as main's own arguments are
+static void hxSplitCommandLine(const wchar_t *inLine, std::vector< std::vector<wchar_t> > &outArguments)
+{
+   const wchar_t *p = inLine;
+   std::vector<wchar_t> argument;
+
+   // The program's name: a quote only turns quoting on or off, and a
+   // backslash is a letter of a path
+   bool inQuotes = false;
+   for( ; *p && (inQuotes || (*p != ' ' && *p != '\t')); p++)
+   {
+      if (*p == '"')
+         inQuotes = !inQuotes;
+      else
+         argument.push_back(*p);
+   }
+   outArguments.push_back(argument);
+
+   inQuotes = false;
+   for(;;)
+   {
+      while(*p == ' ' || *p == '\t')
+         p++;
+      if (!*p)
+         break;
+
+      argument.clear();
+      for(;;)
+      {
+         // 2n backslashes and a quote are n backslashes, and the quote turns
+         // quoting on or off. 2n+1 and a quote are n backslashes and the
+         // quote itself. Backslashes before anything else are themselves.
+         size_t backslashes = 0;
+         for( ; *p == '\\'; p++)
+            backslashes++;
+         bool keep = true;
+         if (*p == '"')
+         {
+            if (backslashes % 2 == 0)
+            {
+               // Two quotes inside quotes are one quote, still inside
+               if (inQuotes && p[1] == '"')
+                  p++;
+               else
+               {
+                  keep = false;
+                  inQuotes = !inQuotes;
+               }
+            }
+            backslashes /= 2;
+         }
+         argument.insert(argument.end(), backslashes, L'\\');
+
+         if (!*p || (!inQuotes && (*p == ' ' || *p == '\t')))
+            break;
+         if (keep)
+            argument.push_back(*p);
+         p++;
+      }
+      outArguments.push_back(argument);
+   }
+}
+
+// What a program's main does with its arguments before anything reads them.
+//
+// The C runtime splits the ANSI copy of the command line, so main is given
+// bytes of the ANSI code page, and __get_args reads UTF-8: a letter of the
+// code page came out as U+FFFD, and a letter it lacks was "?" before the
+// program started.
+//
+//  - A command line of ASCII is left as it is.
+//  - Where the ANSI copy still holds every character, the arguments stay the
+//    runtime's and are only written as UTF-8, so its splitting is kept, and
+//    its wildcard expansion in a program built for that.
+//  - Where it does not, the command line itself is split here, by the same
+//    rules. The ANSI copy is not safe even to split: Windows puts the nearest
+//    character it has in place of one it lacks, and for U+FF02 that is a
+//    quote, which moved where an argument ends. Nothing expands wildcards
+//    here, so a program built for that gets none on such a command line.
+char **_hxcpp_windows_utf8_argv(int *ioArgc, char **inArgv)
+{
+   const wchar_t *wide = GetCommandLineW();
+   const char *ansi = GetCommandLineA();
+   if (!wide || !ansi)
+      return inArgv;
+
+   int wideLength = 0;
+   bool ascii = true;
+   for( ; wide[wideLength]; wideLength++)
+      if (wide[wideLength] >= 0x80)
+         ascii = false;
+   if (ascii)
+      return inArgv;
+
+   std::vector<wchar_t> units;
+   bool ansiHoldsAll = hxWideFromAnsi(ansi, units) && units.size() == (size_t)wideLength &&
+                       !memcmp(&units[0], wide, sizeof(wchar_t) * wideLength);
+
+   std::vector<char *> arguments;
+   if (ansiHoldsAll)
+   {
+      for(int i = 0; i < *ioArgc; i++)
+      {
+         // An argument that will not convert stays as the runtime gave it
+         if (hxWideFromAnsi(inArgv[i], units))
+            arguments.push_back( hxUtf8Argument(&units[0], (int)units.size()) );
+         else
+            arguments.push_back( inArgv[i] );
+      }
+   }
+   else
+   {
+      std::vector< std::vector<wchar_t> > split;
+      hxSplitCommandLine(wide, split);
+      for(size_t i = 0; i < split.size(); i++)
+         arguments.push_back( hxUtf8Argument(split[i].empty() ? L"" : &split[i][0], (int)split[i].size()) );
+   }
+
+   // Never freed, and a program may move _hxcpp_argv along it, as the cppia
+   // host does to hide its own options from a script
+   char **result = (char **)malloc(sizeof(char *) * (arguments.size() + 1));
+   for(size_t i = 0; i < arguments.size(); i++)
+      result[i] = arguments[i];
+   result[arguments.size()] = 0;
+   *ioArgc = (int)arguments.size();
+   return result;
+}
+
+#endif
+
+// HXCPP_NATIVE_EXCEPTION_STACK: a build without HXCPP_STACK_TRACE keeps no
+//  Haxe stack, so CallStack.exceptionStack() had nothing to give. With this
+//  define, each throw keeps its thread's native return addresses, and
+//  exceptionStack() gives them as "module::0xaddress", innermost first: the
+//  address as the module's symbol files have it, for addr2line, atos or
+//  llvm-symbolizer to name the function. A platform without an unwinder
+//  here keeps nothing
+#if defined(HXCPP_NATIVE_EXCEPTION_STACK) && !defined(HXCPP_STACK_TRACE)
+   #if defined(HX_WINDOWS) && !defined(HX_WINRT)
+      #define HX_NATIVE_STACK_WINDOWS
+   #elif defined(__APPLE__)
+      #define HX_NATIVE_STACK_UNWIND
+      #include <unwind.h>
+      #include <dlfcn.h>
+      #include <mach-o/dyld.h>
+   #elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+      #define HX_NATIVE_STACK_UNWIND
+      #define HX_NATIVE_STACK_ELF
+      #include <unwind.h>
+      #include <link.h>
+      #include <limits.h>
+   #endif
+#endif
+
+#if defined(HX_NATIVE_STACK_WINDOWS) || defined(HX_NATIVE_STACK_UNWIND)
+#define HX_NATIVE_STACK
+
+#ifdef _MSC_VER
+   #define HX_NATIVE_STACK_NOINLINE __declspec(noinline)
+#else
+   #define HX_NATIVE_STACK_NOINLINE __attribute__((noinline))
+#endif
+
+namespace
+{
+   enum { NATIVE_STACK_FRAMES = 64 };
+
+   struct NativeExceptionStack
+   {
+      int count;
+      void *frames[NATIVE_STACK_FRAMES];
+   };
+
+   // The last throw's, like the Haxe stack HXCPP_STACK_TRACE keeps
+   thread_local NativeExceptionStack sNativeExceptionStack;
+
+   #ifdef HX_NATIVE_STACK_UNWIND
+   struct NativeUnwind
+   {
+      NativeExceptionStack *stack;
+      int skip;
+   };
+
+   _Unwind_Reason_Code nativeUnwindFrame(struct _Unwind_Context *inContext, void *inUnwind)
+   {
+      NativeUnwind *unwind = (NativeUnwind *)inUnwind;
+      void *address = (void *)_Unwind_GetIP(inContext);
+      if (!address)
+         return _URC_END_OF_STACK;
+      if (unwind->skip > 0)
+      {
+         unwind->skip--;
+         return _URC_NO_REASON;
+      }
+      unwind->stack->frames[unwind->stack->count++] = address;
+      return unwind->stack->count < NATIVE_STACK_FRAMES ? _URC_NO_REASON : _URC_END_OF_STACK;
+   }
+   #endif
+
+   // Not inlined, so that skipping one frame skips this one and keeps hx::Throw's
+   HX_NATIVE_STACK_NOINLINE void captureNativeExceptionStack()
+   {
+      NativeExceptionStack &stack = sNativeExceptionStack;
+      #ifdef HX_NATIVE_STACK_WINDOWS
+      stack.count = RtlCaptureStackBackTrace(1, NATIVE_STACK_FRAMES, stack.frames, 0);
+      #else
+      stack.count = 0;
+      NativeUnwind unwind = { &stack, 1 };
+      _Unwind_Backtrace(nativeUnwindFrame, &unwind);
+      #endif
+   }
+
+   #ifdef HX_NATIVE_STACK_ELF
+   struct NativeModule
+   {
+      uintptr_t address;
+      const char *name;
+      uintptr_t bias;
+      bool found;
+   };
+
+   int findNativeModule(struct dl_phdr_info *inInfo, size_t, void *inModule)
+   {
+      NativeModule *module = (NativeModule *)inModule;
+      for(int i = 0; i < inInfo->dlpi_phnum; i++)
+      {
+         const ElfW(Phdr) &segment = inInfo->dlpi_phdr[i];
+         uintptr_t start = inInfo->dlpi_addr + segment.p_vaddr;
+         if (segment.p_type == PT_LOAD && module->address >= start && module->address - start < segment.p_memsz)
+         {
+            module->name = inInfo->dlpi_name;
+            module->bias = inInfo->dlpi_addr;
+            module->found = true;
+            return 1;
+         }
+      }
+      return 0;
+   }
+   #endif
+
+   // The file's name, without its folders
+   template<typename T>
+   const T *nativeModuleBaseName(const T *inPath)
+   {
+      const T *name = inPath;
+      for(const T *c = inPath; *c; c++)
+         if (*c == '/' || *c == '\\')
+            name = c + 1;
+      return name;
+   }
+
+   #ifdef HX_NATIVE_STACK_WINDOWS
+   // The base a module's symbols are at, which ASLR moves it from: read from
+   //  its file, as the loader rewrites the one in memory
+   bool nativePreferredBase(const wchar_t *inPath, uintptr_t &outBase)
+   {
+      HANDLE file = CreateFileW(inPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+      if (file == INVALID_HANDLE_VALUE)
+         return false;
+      unsigned char header[4096];
+      DWORD read = 0;
+      bool ok = ReadFile(file, header, sizeof(header), &read, 0) && read >= sizeof(IMAGE_DOS_HEADER);
+      CloseHandle(file);
+      if (!ok)
+         return false;
+      const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)header;
+      if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
+          (DWORD)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS64) > read)
+         return false;
+      const IMAGE_NT_HEADERS32 *nt32 = (const IMAGE_NT_HEADERS32 *)(header + dos->e_lfanew);
+      if (nt32->Signature != IMAGE_NT_SIGNATURE)
+         return false;
+      if (nt32->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+         outBase = (uintptr_t)((const IMAGE_NT_HEADERS64 *)nt32)->OptionalHeader.ImageBase;
+      else
+         outBase = (uintptr_t)nt32->OptionalHeader.ImageBase;
+      return true;
+   }
+
+   // The last module's, as a stack's frames are mostly in one
+   thread_local HMODULE sNativeBaseModule = 0;
+   thread_local uintptr_t sNativeBase = 0;
+   #endif
+
+   // "module::0xaddress", the address being the one in the module's file
+   ::String nativeFrame(void *inAddress)
+   {
+      uintptr_t address = (uintptr_t)inAddress;
+      ::String module;
+      uintptr_t fileAddress = address;
+
+      #if defined(HX_NATIVE_STACK_WINDOWS)
+      HMODULE handle = 0;
+      if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+             (LPCWSTR)inAddress, &handle) && handle)
+      {
+         std::vector<wchar_t> path(32768);
+         DWORD length = GetModuleFileNameW(handle, &path[0], (DWORD)path.size());
+         if (length > 0 && length < path.size())
+         {
+            module = ::String::create(nativeModuleBaseName(&path[0]));
+            if (sNativeBaseModule != handle && nativePreferredBase(&path[0], sNativeBase))
+               sNativeBaseModule = handle;
+            if (sNativeBaseModule == handle)
+               fileAddress = address - (uintptr_t)handle + sNativeBase;
+         }
+      }
+      #elif defined(__APPLE__)
+      Dl_info info;
+      if (dladdr(inAddress, &info) && info.dli_fbase)
+      {
+         if (info.dli_fname)
+            module = ::String::create(nativeModuleBaseName(info.dli_fname));
+         for(uint32_t i = 0; i < _dyld_image_count(); i++)
+            if ((const void *)_dyld_get_image_header(i) == info.dli_fbase)
+            {
+               fileAddress = address - (uintptr_t)_dyld_get_image_vmaddr_slide(i);
+               break;
+            }
+      }
+      #else
+      NativeModule found = { address, 0, 0, false };
+      dl_iterate_phdr(findNativeModule, &found);
+      if (found.found)
+      {
+         fileAddress = address - found.bias;
+         if (found.name && found.name[0])
+            module = ::String::create(nativeModuleBaseName(found.name));
+         else
+         {
+            // The program itself has no name there
+            #ifdef __linux__
+            char path[PATH_MAX];
+            ssize_t length = readlink("/proc/self/exe", path, sizeof(path) - 1);
+            if (length > 0)
+            {
+               path[length] = 0;
+               module = ::String::create(nativeModuleBaseName(path));
+            }
+            #endif
+            if (module.raw_ptr() == 0 && _hxcpp_argc > 0 && _hxcpp_argv && _hxcpp_argv[0])
+               module = ::String::create(nativeModuleBaseName(_hxcpp_argv[0]));
+         }
+      }
+      #endif
+
+      char hex[2 + sizeof(uintptr_t) * 2 + 1];
+      snprintf(hex, sizeof(hex), "0x%llx", (unsigned long long)fileAddress);
+      return (module.raw_ptr() ? module : HX_CSTRING("?")) + HX_CSTRING("::") + ::String::create(hex);
+   }
+}
+
+#endif
+
+#if defined(HXCPP_NATIVE_EXCEPTION_STACK) && !defined(HXCPP_STACK_TRACE)
+void __hx_native_exception_stack(Array< ::String > outStack)
+{
+   #ifdef HX_NATIVE_STACK
+   NativeExceptionStack &stack = sNativeExceptionStack;
+   for(int i = 0; i < stack.count; i++)
+      outStack->push(nativeFrame(stack.frames[i]));
+   #endif
+}
+#endif
+
 namespace hx
 {
 
@@ -63,6 +456,8 @@ Dynamic Throw(Dynamic inDynamic)
 {
    #ifdef HXCPP_STACK_TRACE
    __hx_stack_set_last_exception();
+   #elif defined(HX_NATIVE_STACK)
+   captureNativeExceptionStack();
    #endif
    throw inDynamic;
 }
@@ -876,19 +1271,18 @@ int __int__(double x)
    // across platforms of the same target
    if (x != x)
       return 0;
-   #ifndef __EMSCRIPTEN__
+   // Emscripten as well, which has 64-bit integers in WebAssembly, though not
+   // the __int64 that once left it out with its asm.js
    if (x < -0x7fffffff || x>0x7fffffff )
    {
       // Past 64 bits, infinities included, the cast is undefined. x86 gives
       // the 64-bit minimum there, whose low 32 bits are 0
       if (x < -9223372036854775808.0 || x >= 9223372036854775808.0)
          return 0;
-      __int64 big_int = (__int64)(x);
-      return big_int & 0xffffffff;
+      long long big_int = (long long)(x);
+      return (int)(big_int & 0xffffffff);
    }
-   else
-   #endif
-      return (int)x;
+   return (int)x;
 }
 
 

@@ -368,6 +368,7 @@ CppiaStackVar::CppiaStackVar()
    nameId = 0;
    id = 0;
    capture = false;
+   closureCaptured = false;
    typeId = 0;
    defaultStackPos = -1;
    stackPos = 0;
@@ -378,6 +379,9 @@ CppiaStackVar::CppiaStackVar()
    storeType = fsUnknown;
    type = 0;
    module = 0;
+   literal = 0;
+   writes = 0;
+   captured = 0;
 }
 
 CppiaStackVar::CppiaStackVar(CppiaStackVar *inVar,int &ioSize, int &ioCaptureSize)
@@ -386,6 +390,7 @@ CppiaStackVar::CppiaStackVar(CppiaStackVar *inVar,int &ioSize, int &ioCaptureSiz
    id = inVar->id;
    sVarIdNameMap[id] = nameId;
    capture = inVar->capture;
+   closureCaptured = true;
    typeId = inVar->typeId;
    type = inVar->type;
    expressionType = inVar->expressionType;
@@ -399,6 +404,9 @@ CppiaStackVar::CppiaStackVar(CppiaStackVar *inVar,int &ioSize, int &ioCaptureSiz
    ioSize += sTypeSize[expressionType];
    ioCaptureSize += sTypeSize[expressionType];
    module = inVar->module;
+   literal = 0;
+   writes = 0;
+   captured = inVar;
 }
 
 

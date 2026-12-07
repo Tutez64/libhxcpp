@@ -9,7 +9,7 @@ libhxcpp is the runtime for the C++ target of the [Haxe](https://haxe.org/) comp
 
 - **More than 170 fixes and improvements on top of hxcpp 4.3.** Garbage collector correctness (moving GC heap corruption, `HXCPP_GC_BIG_BLOCKS`, threads that start or end during a collection), memory-safety bugs reachable from plain Haxe code, sockets and TLS (mbedTLS 3.6 LTS, TLS 1.3, session resumption), MySQL 8 and SQLite, string and number formatting that matches the other Haxe targets, and faster maps, strings, sorting and cppia. [Changes.md](Changes.md) lists them all.
 - **Tested releases.** A release is cut deliberately from a commit CI has tested, and ships with the build tool and the cppia host prebuilt for Windows, macOS and Linux.
-- **Broad CI.** Every change runs the test suites on Windows (32 and 64-bit), macOS (x86_64 and Arm64) and Linux (32 and 64-bit) with Haxe 4.3.7, runs the GC tests with big blocks, compiles the GC under 32 define configurations at both block sizes, and checks installing with haxelib. The same suites run against the Haxe nightly build once a day.
+- **Broad CI.** Every change runs the test suites on Windows (32 and 64-bit), macOS (x86_64 and Arm64) and Linux (32 and 64-bit) with Haxe 4.3.7, runs the GC tests with big blocks, compiles the GC under 32 define configurations at both block sizes, and checks installing with haxelib.
 - **Open development.** Issues and pull requests are welcome.
 
 ## Performance
@@ -95,6 +95,8 @@ Your project needs no changes. A build that uses the library, as `-lib hxcpp` or
 
 Compare versions with `version()`. A comparison with a plain string, such as `(libhxcpp >= "6.0.1")`, compares text and goes wrong once a part of the version reaches two digits. In a release, native code can include `HxcppVersion.h` for `LIBHXCPP_VERSION`.
 
+Such a build also gets `libhxcpp_typed_calls`, which says the typed calls of function values in `hx/TypedCall.h`, `::hx::callScript_ii(callback, i)` and the rest, are there. A compiler can write calls through function values with Int, Float and Bool arguments and results as those, which pass the values without boxing them; [hxc](https://github.com/dimensionscape/hxc) does when it sees the define. Stock hxcpp, and a build that does not use the library, do not get it.
+
 ## Sharing mbedTLS with a library
 
 Haxe's TLS (`sys.ssl`, and `haxe.Http` with https) runs on mbedTLS, which libhxcpp bundles. A library that bundles mbedTLS too, such as Lime, can offer its copy: in static builds (iOS, tvOS, `static_link`) libhxcpp then builds its TLS on the library's mbedTLS instead of its own, so the app carries one copy. The library sets the define `hxcpp_mbedtls_provider` to a small provider file describing its mbedTLS; libhxcpp uses it when the mbedTLS major version is one it supports, and its own copy otherwise. [docs/MbedTLSProvider.md](docs/MbedTLSProvider.md) describes how to offer one.
@@ -133,7 +135,7 @@ libhxcpp keeps hxcpp's build XML, defines and API, and works with the code Haxe 
 | Haxe | libhxcpp 6 |
 | --- | --- |
 | 4.2 and 4.3 | Supported. Every change is tested with 4.3.7 |
-| 5.0.0-preview.1 | Supported. Every change runs libhxcpp's suites and Haxe's own unit tests with it on Linux, and the core suites on Windows and macOS |
+| 5.0.0-preview.1 | Not a target while Haxe 5 is unreleased. The runtime keeps what it has for it, but changes are not tested with it; its suites run only when started by hand |
 | 5 nightly builds | Not supported. libhxcpp supports Haxe 5 releases, and nightlies change between them |
 | Older than 4.2 | Not supported. The build stops and says so |
 
